@@ -19,7 +19,8 @@ HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
-    )
+    ),
+    "Referer": "https://finance.naver.com/",
 }
 
 # ETF/ETN/펀드/리츠/스팩 등 일반 보통주가 아닌 항목을 걸러내기 위한 패턴
@@ -71,16 +72,13 @@ def is_ordinary_stock(name: str) -> bool:
     normalized = name.strip()
     upper_name = normalized.upper()
 
-    # 1. 스팩, ETF, ETN, 리츠, 우선주, 인프라/펀드 등 키워드 제외
     for kw in EXCLUDED_CONTAINS_KEYWORDS:
         if kw.upper() in upper_name:
             return False
 
-    # 2. 끝자리 우선주('우', '1우', '2우B', '우C' 등) 제외
     if PREFERRED_TAIL_REGEX.search(normalized):
         return False
 
-    # 3. 괄호 안 특수 구분 표기 제외 (예: (보통주)는 허용, (우선주)/(스팩)/(리츠) 등은 제외)
     paren_matches = re.findall(r"\(([^)]+)\)", normalized)
     for inner in paren_matches:
         inner_upper = inner.strip().upper()
@@ -103,10 +101,12 @@ def fetch_market_page(session: requests.Session, sosok: int, page: int) -> list[
     soup = BeautifulSoup(resp.text, "html.parser")
     table = soup.select_one("table.type_2")
     if not table:
+        print(f"[DEBUG] table.type_2 없음 (sosok={sosok}, page={page}, html_len={len(resp.text)})")
         return []
 
     rows = table.select("tr")
     items: list[dict] = []
+    debug_printed = False
 
     for tr in rows:
         cols = [td.get_text(" ", strip=True) for td in tr.select("td")]
@@ -122,13 +122,17 @@ def fetch_market_page(session: requests.Session, sosok: int, page: int) -> list[
         code = match.group(1)
         name = link.get_text(strip=True)
 
-        # 오직 일반종목만 통과
+        if not debug_printed and page == 1:
+            print(f"[DEBUG] sosok={sosok} sample cols(len={len(cols)}): {cols}")
+            debug_printed = True
+
         if not is_ordinary_stock(name):
             continue
 
         current_price = parse_int(cols[2])
-        # 네이버 금융 시가총액 열은 '억원' 단위로 표기됨
-        cap_eok = parse_int(cols[6])
+        # 네이버 금융 시가총액 열 위치 확인용(보통 cols[7]이 시가총액(억원))
+        cap_raw = cols[7] if len(cols) > 7 else cols[6]
+        cap_eok = parse_int(cap_raw)
         market_cap = cap_eok * 100_000_000
 
         items.append(
@@ -152,6 +156,7 @@ def collect_universe(min_market_cap: int) -> list[dict]:
         page = 1
         while True:
             page_items = fetch_market_page(session, sosok=sosok, page=page)
+            print(f"[DEBUG] sosok={sosok} page={page} parsed_ordinary={len(page_items)}")
             if not page_items:
                 break
 
@@ -160,7 +165,6 @@ def collect_universe(min_market_cap: int) -> list[dict]:
                 if item["market_cap"] >= min_market_cap:
                     collected[item["code"]] = item
 
-            # 시가총액 내림차순 기준 최저 시총이 커트라인 미만이면 다음 페이지 중단
             if min_page_cap < min_market_cap:
                 break
 
